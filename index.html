@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lucknow Yaari</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;font-family:system-ui,sans-serif;color:#12343b}
+#map{position:fixed;inset:0}
+.box{position:fixed;z-index:1000;background:#f3fbf9;border:2px solid #12343b;border-radius:10px;padding:10px}
+#join{top:50%;left:50%;transform:translate(-50%,-50%);width:min(90vw,340px)}
+#join h1{margin:0 0 8px;font:700 30px Georgia,serif}
+input,button{font:inherit;padding:8px;border-radius:6px;border:1px solid #12343b;width:100%;margin-top:6px}
+button{background:#12343b;color:#fff;cursor:pointer}
+#hud{top:10px;right:10px;width:220px;font-size:14px}
+#chat{left:10px;bottom:10px;width:250px;font-size:14px}
+#log{max-height:110px;overflow:auto}
+#pad{position:fixed;z-index:1000;right:10px;bottom:30px;display:grid;grid-template-columns:repeat(3,52px);gap:4px}
+#pad button{height:52px;margin:0;touch-action:none;user-select:none}
+[hidden]{display:none!important}
+@media(max-width:600px){#hud{width:160px}#chat{width:calc(100vw - 195px)}}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="box" id="join">
+  <h1>Lucknow Yaari</h1>
+  <div>Roam the city with friends and find all the landmarks together.</div>
+  <input id="name" placeholder="Your name" maxlength="14">
+  <button id="host">Create a room</button>
+  <input id="code" placeholder="Friend’s room code">
+  <button id="enter">Join room</button>
+  <div id="status"></div>
+</div>
+<div class="box" id="hud" hidden>
+  <div>Room: <b id="room"></b></div>
+  <button id="copy">Copy code</button>
+  <button id="mic">Mute mic</button>
+  <p id="score"></p>
+  <div id="next"></div>
+</div>
+<div class="box" id="chat" hidden>
+  <div id="log"></div>
+  <input id="msg" placeholder="Type and press Enter">
+</div>
+<div id="pad" hidden>
+  <span></span><button data-k="w">▲</button><span></span>
+  <button data-k="a">◀</button><button data-k="s">▼</button><button data-k="d">▶</button>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const places = [
+ ["Bara Imambara",26.8691,80.9129],["Rumi Darwaza",26.8709,80.9117],
+ ["Chota Imambara",26.8738,80.9044],["British Residency",26.8611,80.9270],
+ ["Hazratganj",26.8500,80.9462],["Charbagh station",26.8319,80.9229],
+ ["Ambedkar Park",26.8480,80.9750],["Janeshwar Mishra Park",26.8420,80.9960]];
+const map = L.map('map').setView([26.855,80.94],13);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap contributors'}).addTo(map);
+const marks = places.map(p => L.circle([p[1],p[2]],{radius:150,color:'#c2185b'}).addTo(map).bindTooltip(p[0]));
+const found = new Set(), conns = {}, players = {}, keys = {};
+const me = {name:'',lat:26.8500,lng:80.9462};
+let peer, stream, started = false;
+
+const label = t => { const e = document.createElement('span'); e.textContent = t; return e; };
+function log(t){ const d = document.createElement('div'); d.textContent = t; $('log').append(d); $('log').scrollTop = 1e9; }
+function draw(id,p){
+  if(!players[id]) players[id] = L.circleMarker([p.lat,p.lng],{radius:9,fillOpacity:1,color:id==='me'?'#00796b':'#e65100'})
+    .addTo(map).bindTooltip(label(p.name),{permanent:true,direction:'top'});
+  players[id].setLatLng([p.lat,p.lng]);
+}
+const send = d => Object.values(conns).forEach(c => c.open && c.send(d));
+function score(){
+  $('score').textContent = `Team found ${found.size} of ${places.length}`;
+  const n = places.findIndex((_,i) => !found.has(i));
+  $('next').textContent = n < 0 ? 'You found them all!' : 'Next: ' + places[n][0];
+}
+function find(i){
+  if(found.has(i)) return;
+  found.add(i); marks[i].setStyle({color:'#00796b'});
+  log('Found ' + places[i][0]); score();
+}
+function hear(call){
+  call.on('stream', s => {
+    let a = document.getElementById('a' + call.peer);
+    if(!a){ a = document.createElement('audio'); a.id = 'a' + call.peer; a.autoplay = true; document.body.append(a); }
+    a.srcObject = s; a.play().catch(()=>addEventListener('click',()=>a.play(),{once:true}));
+  });
+}
+function wire(c){
+  conns[c.peer] = c;
+  c.on('open', () => {
+    c.send({t:'pos',...me}); c.send({t:'found',list:[...found]});
+    if(c.peer && isHost) c.send({t:'peers',list:Object.keys(conns).filter(id=>id!==c.peer)});
+  });
+  c.on('data', d => {
+    if(d.t==='pos') draw(c.peer,d);
+    if(d.t==='chat') log(d.name + ': ' + d.text);
+    if(d.t==='found') d.list.forEach(find);
+    if(d.t==='peers') d.list.forEach(dial);
+  });
+  c.on('close', () => { players[c.peer]?.remove(); delete players[c.peer]; delete conns[c.peer]; log('A friend left'); });
+}
+function dial(id){
+  if(conns[id]) return;
+  wire(peer.connect(id,{reliable:true})); hear(peer.call(id,stream));
+}
+let isHost = false;
+async function start(hosting){
+  if(started) return;
+  me.name = $('name').value.trim() || 'Dost';
+  const code = $('code').value.trim();
+  if(!hosting && !code){ $('status').textContent = 'Enter your friend’s room code.'; return; }
+  started = true; isHost = hosting; $('status').textContent = 'Connecting…';
+  try{ stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true}}); }
+  catch(e){
+    stream = new AudioContext().createMediaStreamDestination().stream;
+    log('Mic is off. Allow it and reload to talk.');
+  }
+  peer = new Peer();
+  peer.on('open', id => {
+    $('room').textContent = hosting ? id : code;
+    $('join').hidden = true; $('hud').hidden = $('chat').hidden = $('pad').hidden = false;
+    draw('me',me); map.setView([me.lat,me.lng],15); score();
+    if(!hosting) dial(code);
+  });
+  peer.on('connection', wire);
+  peer.on('call', c => { c.answer(stream); hear(c); });
+  peer.on('error', e => {
+    if(!$('join').hidden){ started = false; $('status').textContent = 'Could not connect (' + e.type + '). Try again.'; peer.destroy(); }
+    else log('Connection problem: ' + e.type);
+  });
+}
+$('host').onclick = () => start(true);
+$('enter').onclick = () => start(false);
+$('copy').onclick = () => navigator.clipboard.writeText($('room').textContent);
+$('mic').onclick = () => {
+  const t = stream.getAudioTracks()[0]; t.enabled = !t.enabled;
+  $('mic').textContent = t.enabled ? 'Mute mic' : 'Unmute mic';
+};
+$('msg').onkeydown = e => {
+  const text = e.target.value.trim();
+  if(e.key!=='Enter' || !text) return;
+  log(me.name + ': ' + text); send({t:'chat',name:me.name,text}); e.target.value = '';
+};
+const arrows = {arrowup:'w',arrowdown:'s',arrowleft:'a',arrowright:'d'};
+const set = (e,v) => { if(e.target.tagName==='INPUT') return; const k = e.key.toLowerCase(); keys[arrows[k]||k] = v; if(started && arrows[k]) e.preventDefault(); };
+addEventListener('keydown', e => set(e,true), true);
+addEventListener('keyup', e => set(e,false), true);
+addEventListener('blur', () => Object.keys(keys).forEach(k => keys[k] = false));
+map.keyboard.disable();
+document.querySelectorAll('#pad button').forEach(b => {
+  b.onpointerdown = () => keys[b.dataset.k] = true;
+  b.onpointerup = b.onpointerleave = b.onpointercancel = () => keys[b.dataset.k] = false;
+});
+setInterval(() => {
+  if($('hud').hidden) return;
+  const y = !!keys.w - !!keys.s, x = !!keys.d - !!keys.a;
+  if(x || y){
+    me.lat += y*0.0003; me.lng += x*0.00033;
+    draw('me',me); map.panTo([me.lat,me.lng],{animate:false});
+  }
+  places.forEach((p,i) => { if(map.distance([me.lat,me.lng],[p[1],p[2]]) < 150 && !found.has(i)){ find(i); send({t:'found',list:[i]}); } });
+  send({t:'pos',...me});
+},100);
+</script>
+</body>
+</html>

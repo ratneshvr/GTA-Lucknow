@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lucknow 3D: Hussainabad</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<style>
+body{margin:0;overflow:hidden;font-family:system-ui,sans-serif}
+canvas{display:block}
+#info{position:fixed;top:10px;left:10px;background:#fff;padding:8px 12px;border-radius:8px;font-size:14px}
+#pad{position:fixed;right:10px;bottom:30px;display:grid;grid-template-columns:repeat(3,56px);gap:4px}
+#pad button{height:56px;touch-action:none;user-select:none}
+#credit{position:fixed;left:8px;bottom:4px;font-size:11px}
+</style>
+</head>
+<body>
+<div id="info">Loading Hussainabad…</div>
+<div id="pad"><span></span><button data-k="w">▲</button><span></span><button data-k="a">◀</button><button data-k="s">▼</button><button data-k="d">▶</button></div>
+<div id="credit">Map data © OpenStreetMap contributors</div>
+<script>
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9fd3f0);
+scene.fog = new THREE.Fog(0x9fd3f0, 200, 700);
+const camera = new THREE.PerspectiveCamera(65, innerWidth/innerHeight, 1, 1500);
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth, innerHeight);
+document.body.append(renderer.domElement);
+addEventListener('resize', () => { camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+scene.add(new THREE.HemisphereLight(0xffffff, 0x776655, 0.9));
+const sun = new THREE.DirectionalLight(0xffffff, 0.5); sun.position.set(100,200,50); scene.add(sun);
+
+const mat = c => new THREE.MeshLambertMaterial({color:c, side:THREE.DoubleSide});
+function box(w,h,d,c,x,y,z,parent=scene){
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w,h,d), mat(c)); m.position.set(x,y,z); parent.add(m); return m;
+}
+box(3000,1,3000,0x9bb77a,0,-0.6,0);
+
+// metres east and north of the map centre
+const east = lon => (lon-80.911)*99300, north = lat => (lat-26.871)*111320;
+
+function landmark(name, lat, lon, parts){
+  const g = new THREE.Group(); g.position.set(east(lon), 0, -north(lat)); scene.add(g);
+  parts.forEach(p => box(p[0],p[1],p[2],p[6]||0xd9a066,p[3],p[4],p[5],g));
+  return {name, pos:g.position};
+}
+const marks = [
+  landmark('Rumi Darwaza',26.8709,80.9117,[[7,20,8,-9,10,0],[7,20,8,9,10,0],[25,7,8,0,23.5,0],[6,6,6,0,30,0]]),
+  landmark('Bara Imambara',26.8691,80.9129,[[55,18,20,0,9,0],[6,30,6,-30,15,0],[6,30,6,30,15,0]]),
+  landmark('Clock Tower',26.8726,80.9075,[[10,50,10,0,25,0,0xa8432f],[13,10,13,0,55,0,0xf1e3c0],[5,8,5,0,64,0,0x333333]])
+];
+
+const player = new THREE.Group(); scene.add(player);
+box(1.2,2,0.8,0x1565c0,0,1.6,0,player);
+box(0.9,0.9,0.9,0xc68642,0,3.1,0,player);
+player.position.set(east(80.9117), 0, -north(26.8700));
+
+function road(pts, width, verts){
+  for(let i=1;i<pts.length;i++){
+    const [ax,az] = pts[i-1], [bx,bz] = pts[i], len = Math.hypot(bx-ax,bz-az);
+    if(!len) continue;
+    const ox = -(bz-az)/len*width/2, oz = (bx-ax)/len*width/2;
+    [[ax+ox,az+oz],[bx+ox,bz+oz],[ax-ox,az-oz],[bx+ox,bz+oz],[bx-ox,bz-oz],[ax-ox,az-oz]]
+      .forEach(([x,z]) => verts.push(x,0.05,z));
+  }
+}
+function build(data){
+  const verts = []; let count = 0;
+  data.elements.forEach(el => {
+    if(!el.geometry || !el.tags) return;
+    const pts = el.geometry.map(p => [east(p.lon), -north(p.lat)]);
+    if(el.tags.highway) road(pts, /primary|secondary|tertiary/.test(el.tags.highway) ? 10 : 5, verts);
+    else if(el.tags.building && count < 1500){
+      const shape = new THREE.Shape(pts.map(([x,z]) => new THREE.Vector2(x,-z)));
+      const height = (+el.tags['building:levels'] || 2)*3.2;
+      const geo = new THREE.ExtrudeGeometry(shape, {depth:height, bevelEnabled:false});
+      geo.rotateX(-Math.PI/2);
+      scene.add(new THREE.Mesh(geo, mat([0xe8d3a9,0xd8b98a,0xc9c2b5,0xd99b83][count++ % 4])));
+    }
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(verts,3));
+  g.computeVertexNormals();
+  scene.add(new THREE.Mesh(g, mat(0x555a60)));
+}
+
+let ready = false;
+async function load(){
+  const area = '(26.866,80.902,26.877,80.917)';
+  const q = `[out:json][timeout:25];(way["building"]${area};way["highway"]${area};);out geom;`;
+  for(const url of ['https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter']){
+    try{
+      const r = await fetch(url + '?data=' + encodeURIComponent(q));
+      if(!r.ok) throw new Error(r.status);
+      build(await r.json()); ready = true; return;
+    }catch(e){ console.warn(url, e); }
+  }
+  document.getElementById('info').textContent = 'Map data did not load. Wait a minute, then reload.';
+}
+load();
+
+const keys = {}, arrows = {arrowup:'w',arrowdown:'s',arrowleft:'a',arrowright:'d'};
+const set = (e,v) => { const k = e.key.toLowerCase(); keys[arrows[k]||k] = v; };
+addEventListener('keydown', e => set(e,true));
+addEventListener('keyup', e => set(e,false));
+addEventListener('blur', () => Object.keys(keys).forEach(k => keys[k] = false));
+document.querySelectorAll('#pad button').forEach(b => {
+  b.onpointerdown = () => keys[b.dataset.k] = true;
+  b.onpointerup = b.onpointerleave = b.onpointercancel = () => keys[b.dataset.k] = false;
+});
+
+const clock = new THREE.Clock();
+let angle = 0;
+function loop(){
+  requestAnimationFrame(loop);
+  const dt = Math.min(clock.getDelta(), 0.1);
+  angle += (!!keys.a - !!keys.d)*2*dt;
+  const step = (!!keys.w - !!keys.s)*25*dt, fx = -Math.sin(angle), fz = -Math.cos(angle);
+  player.position.x += fx*step; player.position.z += fz*step;
+  player.rotation.y = angle;
+  camera.position.set(player.position.x - fx*18, 11, player.position.z - fz*18);
+  camera.lookAt(player.position.x, 4, player.position.z);
+  if(ready){
+    const near = marks.find(m => m.pos.distanceTo(player.position) < 50);
+    document.getElementById('info').textContent = near ? near.name : 'Explore Hussainabad. Move with WASD or arrows.';
+  }
+  renderer.render(scene, camera);
+}
+loop();
+</script>
+</body>
+</html>
