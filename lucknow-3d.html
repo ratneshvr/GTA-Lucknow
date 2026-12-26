@@ -103,22 +103,115 @@ add(new THREE.SphereGeometry(0.58,16,12,0,Math.PI*2,0,Math.PI/2),0x1b1b1b,0,3.25
 const legs = [-0.3,0.3].map(x => box(0.45,1.2,0.5,0x263238,x,0.6,0,player));
 player.position.set(east(80.9117), 0, -north(26.8700));
 
-function road(pts, width, verts){
+function road(pts, width, verts, y = 0.08){
   for(let i=1;i<pts.length;i++){
     const [ax,az] = pts[i-1], [bx,bz] = pts[i], len = Math.hypot(bx-ax,bz-az);
     if(!len) continue;
     const ox = -(bz-az)/len*width/2, oz = (bx-ax)/len*width/2;
     [[ax+ox,az+oz],[bx+ox,bz+oz],[ax-ox,az-oz],[bx+ox,bz+oz],[bx-ox,bz-oz],[ax-ox,az-oz]]
-      .forEach(([x,z]) => verts.push(x,0.05,z));
+      .forEach(([x,z]) => verts.push(x,y,z));
   }
 }
+// round caps fill the gaps at bends and junctions
+function disc(x, z, r, verts, y){
+  for(let i=0;i<10;i++){
+    const a = i*Math.PI/5, b = (i+1)*Math.PI/5;
+    verts.push(x,y,z, x+Math.cos(b)*r,y,z+Math.sin(b)*r, x+Math.cos(a)*r,y,z+Math.sin(a)*r);
+  }
+}
+function dashes(pts, verts){
+  for(let i=1;i<pts.length;i++){
+    const [ax,az] = pts[i-1], [bx,bz] = pts[i], len = Math.hypot(bx-ax,bz-az);
+    for(let d=2; d+3<len; d+=8){
+      const at = t => [ax+(bx-ax)*t/len, az+(bz-az)*t/len];
+      road([at(d), at(d+3)], 0.35, verts, 0.14);
+    }
+  }
+}
+function surface(verts, material){
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(verts,3));
+  const uv = [];
+  for(let i=0;i<verts.length;i+=3) uv.push(verts[i]/8, verts[i+2]/8);
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv,2));
+  g.computeVertexNormals();
+  const m = new THREE.Mesh(g, material); m.receiveShadow = true; scene.add(m);
+}
+function grain(base){
+  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
+  const c = cv.getContext('2d'); c.fillStyle = base; c.fillRect(0,0,128,128);
+  for(let i=0;i<2500;i++){
+    c.fillStyle = Math.random() < 0.5 ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.18)';
+    c.fillRect(Math.random()*128, Math.random()*128, 2, 2);
+  }
+  const t = new THREE.CanvasTexture(cv); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8;
+  return new THREE.MeshLambertMaterial({map:t});
+}
+const shopTypes = [['कबाब पराठा','#8e1b1b'],['चिकनकारी','#1f6f5c'],['इत्र भंडार','#5b3a8c'],['कुल्फ़ी','#b0567a'],['चाय','#8a5a14'],['पान भंडार','#2e6b2e']];
+function shop(x, z, turn, [name, color]){
+  const g = new THREE.Group(); g.position.set(x,0,z); g.rotation.y = turn; g.userData.shop = true; scene.add(g);
+  box(6,4.4,3.6,0xe9cfa4,0,2.2,-0.2,g);
+  box(3.8,2.6,0.2,0x3b2a1e,0,1.3,1.65,g);          // open front
+  box(4.2,0.9,0.8,0x8d5a32,0,0.45,2.1,g);          // counter
+  for(let i=0;i<8;i++) box(0.75,0.15,1.6,i%2 ? 0xfaf3e0 : +('0x'+color.slice(1)),-2.62+i*0.75,3,2.3,g).rotation.x = 0.25;
+  for(let i=0;i<4;i++){                            // goods on show
+    if(name==='चिकनकारी') box(0.6,1.2,0.1,0xffffff,-1.35+i*0.9,1.9,1.8,g);
+    else add(new THREE.CylinderGeometry(0.3,0.3,0.5,10),[0xc9822b,0xb0bec5,0xd4a017,0xa23b2a][i],-1.35+i*0.9,1.15,2.1,g);
+  }
+  const cv = document.createElement('canvas'); cv.width = 512; cv.height = 96;
+  const c = cv.getContext('2d'); c.fillStyle = color; c.fillRect(0,0,512,96);
+  c.strokeStyle = '#f4c542'; c.lineWidth = 8; c.strokeRect(4,4,504,88);
+  c.fillStyle = '#fff'; c.font = 'bold 52px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(name,256,50);
+  const sign = new THREE.Mesh(new THREE.PlaneGeometry(5.6,1.05), new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(cv)}));
+  sign.position.set(0,3.8,1.65); g.add(sign);
+  [-2.4,2.4].forEach(px => dome(0.6,px,4.4,0,g));  // little Awadhi domes
+}
+function gap(x, z, a, b){ // distance from a point to a line piece
+  const dx = b[0]-a[0], dz = b[1]-a[1];
+  const t = Math.max(0, Math.min(1, ((x-a[0])*dx + (z-a[1])*dz)/(dx*dx+dz*dz || 1)));
+  return Math.hypot(x-a[0]-dx*t, z-a[1]-dz*t);
+}
+function inside(x, z, pts){
+  let hit = false;
+  for(let i=0,j=pts.length-1;i<pts.length;j=i++){
+    const [ax,az] = pts[i], [bx,bz] = pts[j];
+    if((az>z) !== (bz>z) && x < (bx-ax)*(z-az)/(bz-az)+ax) hit = !hit;
+  }
+  return hit;
+}
+function addShops(streets, houses){
+  const near = ([a,b]) => Math.hypot((a[0]+b[0])/2 - player.position.x, (a[1]+b[1])/2 - player.position.z);
+  const pieces = streets.flatMap(r => r.pts.slice(1).map((b,i) => [r.pts[i], b, r.w]));
+  const placed = [];
+  [...pieces].sort((p,q) => near(p)-near(q)).forEach(([a,b,w]) => {
+    const len = Math.hypot(b[0]-a[0], b[1]-a[1]);
+    if(placed.length >= 30 || len < 6) return;
+    for(const side of [1,-1]){
+      const nx = -(b[1]-a[1])/len*side, nz = (b[0]-a[0])/len*side;
+      const x = (a[0]+b[0])/2 + nx*(w/2+5.5), z = (a[1]+b[1])/2 + nz*(w/2+5.5);
+      const blocked = placed.some(q => Math.hypot(q[0]-x, q[1]-z) < 10)
+        || pieces.some(([c,d,cw]) => gap(x,z,c,d) < cw/2+4)
+        || houses.some(h => inside(x,z,h) || h.some((v,i) => i && gap(x,z,h[i-1],v) < 4));
+      if(blocked || placed.length >= 30) continue;
+      shop(x, z, Math.atan2(-nx,-nz), shopTypes[placed.length % shopTypes.length]); placed.push([x,z]);
+    }
+  });
+}
 function build(data){
+  const streets = [], houses = [];
+  const walk = [], caps = [], lines = [];
   const verts = []; let count = 0;
   data.elements.forEach(el => {
     if(!el.geometry || !el.tags) return;
     const pts = el.geometry.map(p => [east(p.lon), -north(p.lat)]);
-    if(el.tags.highway) road(pts, /primary|secondary|tertiary/.test(el.tags.highway) ? 10 : 5, verts);
+    if(el.tags.highway){
+      const main = /primary|secondary|tertiary/.test(el.tags.highway), w = main ? 10 : 5;
+      road(pts, w, verts); road(pts, w+3, walk, 0.02); streets.push({pts, w});
+      pts.forEach(([x,z]) => { disc(x,z,w/2,caps,0.08); disc(x,z,w/2+1.5,walk,0.02); });
+      if(main) dashes(pts, lines);
+    }
     else if(el.tags.building && count < 1500){
+      houses.push(pts);
       const shape = new THREE.Shape(pts.map(([x,z]) => new THREE.Vector2(x,-z)));
       const height = (+el.tags['building:levels'] || 2)*3.2;
       const geo = new THREE.ExtrudeGeometry(shape, {depth:height, bevelEnabled:false});
@@ -126,13 +219,13 @@ function build(data){
       const color = [0xe8d3a9,0xd8b98a,0xc9c2b5,0xd99b83][count++ % 4];
       const wall = mat(color); wall.map = windows;
       const b = new THREE.Mesh(geo, [mat(color), wall]);
-      b.castShadow = b.receiveShadow = true; scene.add(b);
+      b.castShadow = b.receiveShadow = true; b.userData.solid = true; scene.add(b);
     }
   });
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(verts,3));
-  g.computeVertexNormals();
-  const roads = new THREE.Mesh(g, mat(0x555a60)); roads.receiveShadow = true; scene.add(roads);
+  surface(walk, grain('#a9a296'));
+  surface(verts.concat(caps), grain('#45484d'));
+  surface(lines, mat(0xf4f1e0));
+  addShops(streets, houses);
   const pole = new THREE.CylinderGeometry(0.15,0.2,7,6), bulb = new THREE.SphereGeometry(0.5,8,8);
   for(let i=36, n=0; i<verts.length && n<150; i+=18*6, n++){
     add(pole,0x37474f,verts[i],3.5,verts[i+2],scene); add(bulb,0xffe082,verts[i],7.2,verts[i+2],scene);
@@ -345,6 +438,51 @@ addEventListener('keydown', e => {
 });
 addEventListener('pointerdown', sound);
 
+// Rapier physics: buildings, landmarks and trees are solid
+let R, world, mover, me;
+const solids = new Set();
+import('https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.14.0/rapier.es.js').then(async mod => {
+  await mod.init(); R = mod;
+  world = new R.World({x:0, y:0, z:0});
+  mover = world.createCharacterController(0.1);
+  me = world.createCollider(R.ColliderDesc.ball(1));
+  marks.forEach(m => scene.children.find(o => o.position === m.pos).children.forEach(o => {
+    const d = o.geometry.parameters;
+    if(d.width) world.createCollider(R.ColliderDesc.cuboid(d.width/2, d.height/2, d.depth/2)
+      .setTranslation(m.pos.x + o.position.x, o.position.y, m.pos.z + o.position.z));
+  }));
+}).catch(e => console.warn('Physics did not load', e));
+
+// picks up trees and buildings as they appear
+function addSolids(){
+  scene.children.forEach(o => {
+    if(solids.has(o)) return;
+    if(o.userData.solid){
+      const v = new Float32Array(o.geometry.attributes.position.array);
+      world.createCollider(R.ColliderDesc.trimesh(v, Uint32Array.from({length:v.length/3}, (_,i) => i)));
+    } else if(o.geometry === trunk){
+      world.createCollider(R.ColliderDesc.cylinder(3, 0.4*o.scale.x).setTranslation(o.position.x, 3, o.position.z));
+    } else if(o.userData.shop){
+      const half = o.rotation.y/2;
+      world.createCollider(R.ColliderDesc.cuboid(3,2.2,2).setTranslation(o.position.x, 2.2, o.position.z)
+        .setRotation({x:0, y:Math.sin(half), z:0, w:Math.cos(half)}));
+    } else return;
+    solids.add(o);
+  });
+}
+function move(dx, dz){
+  if(!world){ player.position.x += dx; player.position.z += dz; return; }
+  addSolids();
+  const radius = riding ? {car:2.6, bike:1.3, bus:3}[riding.type] : 1;
+  me.setRadius(radius);
+  me.setTranslation({x:player.position.x, y:2, z:player.position.z});
+  world.step();
+  mover.computeColliderMovement(me, {x:dx, y:0, z:dz});
+  const got = mover.computedMovement();
+  player.position.x += got.x; player.position.z += got.z;
+  if(Math.hypot(got.x, got.z) < Math.hypot(dx, dz)*0.5) speed *= 0.5; // crash slows you down
+}
+
 const clock = new THREE.Clock();
 let angle = 0;
 function loop(){
@@ -360,7 +498,7 @@ function loop(){
     if(spec) engine.frequency.value = spec.tone + Math.abs(speed)*3;
   }
   const step = (spec ? speed : throttle*(keys.shift ? 16 : 7))*dt, fx = -Math.sin(angle), fz = -Math.cos(angle);
-  player.position.x += fx*step; player.position.z += fz*step;
+  move(fx*step, fz*step);
   player.rotation.y = angle;
   legs.forEach((l,i) => l.rotation.x = step ? Math.sin(clock.elapsedTime*10 + i*Math.PI)*0.6 : 0);
   sun.position.set(player.position.x+100, 180, player.position.z+60); sun.target.position.copy(player.position);
