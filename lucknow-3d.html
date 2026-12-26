@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Lucknow 3D: Hussainabad</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
 <style>
 body{margin:0;overflow:hidden;font-family:system-ui,sans-serif}
 canvas{display:block}
@@ -16,6 +17,8 @@ canvas{display:block}
 #net input,#net button{box-sizing:border-box;width:100%;margin-top:5px;padding:6px}
 #log{max-height:90px;overflow:auto}
 [hidden]{display:none!important}
+#act{position:fixed;left:10px;bottom:30px}
+#act button{height:48px;margin-right:6px}
 </style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
 </head>
@@ -26,6 +29,7 @@ canvas{display:block}
 <div id="room" hidden>Room: <b id="rid" style="word-break:break-all"></b><button id="copy">Copy code</button><button id="mic">Mute mic</button><input id="msg" placeholder="Chat, then Enter"></div>
 <div id="log"></div>
 </div>
+<div id="act"><button id="ride">Get in/out (E)</button><button id="horn">Horn (H)</button></div>
 <div id="pad"><span></span><button data-k="w">▲</button><span></span><button data-k="a">◀</button><button data-k="s">▼</button><button data-k="d">▶</button></div>
 <div id="credit">Map data © OpenStreetMap contributors</div>
 <script>
@@ -129,6 +133,10 @@ function build(data){
   g.setAttribute('position', new THREE.Float32BufferAttribute(verts,3));
   g.computeVertexNormals();
   const roads = new THREE.Mesh(g, mat(0x555a60)); roads.receiveShadow = true; scene.add(roads);
+  const pole = new THREE.CylinderGeometry(0.15,0.2,7,6), bulb = new THREE.SphereGeometry(0.5,8,8);
+  for(let i=36, n=0; i<verts.length && n<150; i+=18*6, n++){
+    add(pole,0x37474f,verts[i],3.5,verts[i+2],scene); add(bulb,0xffe082,verts[i],7.2,verts[i+2],scene);
+  }
   let trees = 0;
   for(let i=0; i<verts.length && trees<250; i+=18*4){
     tree(verts[i] + (verts[i] - verts[i+6])*0.5, verts[i+2] + (verts[i+2] - verts[i+8])*0.5); trees++;
@@ -150,6 +158,18 @@ async function load(){
 }
 load();
 
+// extra trees in mixed sizes, placed the same way for every player
+let seed = 7;
+const rand = () => (seed = (seed*16807) % 2147483647) / 2147483647;
+for(let n=0; n<350;){
+  const x = (rand()-0.5)*1000, z = (rand()-0.5)*900, size = 0.7 + rand()*0.9;
+  const p = new THREE.Vector3(x,0,z);
+  if(p.distanceTo(player.position) < 30 || marks.some(m => m.pos.distanceTo(p) < 45)) continue;
+  add(trunk,0x6d4c33,x,1.5*size,z,scene).scale.setScalar(size);
+  add(leaves,[0x3f7d3a,0x558b2f,0x2e6b45][n%3],x,4.5*size,z,scene).scale.setScalar(size);
+  n++;
+}
+
 const keys = {}, arrows = {arrowup:'w',arrowdown:'s',arrowleft:'a',arrowright:'d'};
 const set = (e,v) => { if(e.target.tagName==='INPUT') return; const k = e.key.toLowerCase(); keys[arrows[k]||k] = v; };
 addEventListener('keydown', e => set(e,true));
@@ -166,13 +186,15 @@ let peer, stream, myName = 'Dost', isHost = false, busy = false;
 const log = t => { const d = document.createElement('div'); d.textContent = t; $('log').append(d); $('log').scrollTop = 1e9; };
 function friend(id,d){
   if(!others[id]){
-    const g = player.clone();
+    const g = new THREE.Group(); g.man = new THREE.Group(); g.man.add(...blocks.clone().children); g.add(g.man); human(g.man);
     const cv = document.createElement('canvas'); cv.width = 256; cv.height = 64;
     const c = cv.getContext('2d'); c.font = 'bold 32px sans-serif'; c.textAlign = 'center';
     c.fillStyle = '#fff'; c.fillRect(0,0,256,64); c.fillStyle = '#b3261e'; c.fillText(d.name,128,43);
     const tag = new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(cv)}));
     tag.scale.set(6,1.5,1); tag.position.y = 5; g.add(tag); scene.add(g); others[id] = g;
   }
+  const o = others[id];
+  if(o.kind !== d.v){ o.remove(o.car); o.car = d.v ? make(d.v) : null; if(o.car) o.add(o.car); o.kind = d.v; o.man.visible = !d.v; }
   others[id].position.set(d.x,0,d.z); others[id].rotation.y = d.a;
 }
 function hear(call){
@@ -219,25 +241,126 @@ $('msg').onkeydown = e => {
   log(myName + ': ' + text); Object.values(conns).forEach(c => c.open && c.send({t:'chat',name:myName,text}));
   e.target.value = ''; e.target.blur();
 };
-setInterval(() => Object.values(conns).forEach(c => c.open && c.send({t:'pos', name:myName, x:player.position.x, z:player.position.z, a:player.rotation.y})), 100);
+setInterval(() => Object.values(conns).forEach(c => c.open && c.send({t:'pos', name:myName, x:player.position.x, z:player.position.z, a:player.rotation.y, v:riding && riding.type})), 100);
+
+// vehicles face -z, the same way as the player at angle 0
+const wheelGeo = new THREE.CylinderGeometry(1,1,1,16).rotateZ(Math.PI/2);
+function wheel(g,r,x,z){ const w = add(wheelGeo,0x151515,x,r,z,g); w.scale.set(0.5,r,r); }
+function make(type){
+  const g = new THREE.Group();
+  if(type==='car'){
+    box(3,1,6,0xc62828,0,1.3,0,g); box(2.7,1,3,0x90caf9,0,2.3,0.4,g); box(2.8,0.2,3.1,0xc62828,0,2.9,0.4,g);
+    [-1.5,1.5].forEach(x => [-2,2].forEach(z => wheel(g,0.7,x,z)));
+    [-1,1].forEach(x => box(0.6,0.3,0.1,0xfff59d,x,1.4,-3.05,g));
+  } else if(type==='bike'){
+    wheel(g,0.8,0,-1.4); wheel(g,0.8,0,1.4);
+    box(0.5,0.6,2.4,0x212121,0,1.3,0,g); box(1.6,0.15,0.15,0x999999,0,2.3,-1.1,g);
+    box(0.9,1.4,0.6,0x1565c0,0,2.3,0.3,g); add(new THREE.SphereGeometry(0.5,12,10),0xffb300,0,3.4,0.2,g);
+  } else {
+    box(4,3.4,13,0x2e7d32,0,2.8,0,g); box(4.1,1.2,11,0xbbdefb,0,3.4,0,g);
+    box(3.6,1.6,0.1,0xbbdefb,0,3.3,-6.55,g); box(4.1,0.4,13.1,0xffffff,0,4.6,0,g);
+    [-2,2].forEach(x => [-4.5,4.5].forEach(z => wheel(g,1,x,z)));
+  }
+  return g;
+}
+const specs = {car:{max:40,turn:1.8,cam:20,tone:70}, bike:{max:48,turn:2.4,cam:16,tone:110}, bus:{max:25,turn:1.1,cam:32,tone:45}};
+const parked = ['car','bike','bus'].map((type,i) => {
+  const g = make(type); g.position.set(player.position.x + [-9,9,17][i], 0, player.position.z - 6); scene.add(g);
+  return {type,g};
+});
+const hero = new THREE.Group();
+[...player.children].forEach(o => hero.add(o)); player.add(hero);
+const blocks = hero.clone(); // shown to friends until their model loads
+const humans = new Set();
+function human(holder){
+  new THREE.GLTFLoader().load('https://cdn.jsdelivr.net/gh/mrdoob/three.js@r128/examples/models/gltf/Soldier.glb', gltf => {
+    holder.remove(...holder.children);
+    const model = gltf.scene; model.scale.setScalar(2);
+    model.traverse(o => { if(o.isMesh){ o.castShadow = true; o.frustumCulled = false; } });
+    holder.add(model);
+    const mixer = new THREE.AnimationMixer(model), acts = {};
+    gltf.animations.forEach(c => acts[c.name] = mixer.clipAction(c));
+    acts.Idle.play();
+    Object.assign(holder.userData, {mixer, acts, now:'Idle', last:holder.getWorldPosition(new THREE.Vector3()), pace:0});
+    humans.add(holder);
+  }, undefined, e => console.warn('Character did not load', e));
+}
+function animate(dt){
+  humans.forEach(h => {
+    const u = h.userData, p = h.getWorldPosition(new THREE.Vector3());
+    u.pace += (p.distanceTo(u.last)/Math.max(dt,0.001) - u.pace)*Math.min(1, 8*dt); u.last.copy(p);
+    const next = u.pace < 0.5 ? 'Idle' : u.pace < 10 ? 'Walk' : 'Run';
+    if(next !== u.now){ u.acts[u.now].fadeOut(0.2); u.acts[next].reset().fadeIn(0.2).play(); u.now = next; }
+    u.mixer.update(dt);
+  });
+}
+human(hero);
+const body = [hero];
+let riding = null, speed = 0, audio, engine, volume;
+function sound(){
+  if(audio) return audio.resume();
+  audio = new AudioContext(); engine = audio.createOscillator(); volume = audio.createGain();
+  engine.type = 'sawtooth'; volume.gain.value = 0;
+  const filter = audio.createBiquadFilter(); filter.frequency.value = 400;
+  engine.connect(filter).connect(volume).connect(audio.destination); engine.start();
+}
+function honk(){
+  sound();
+  const o = audio.createOscillator(), g = audio.createGain();
+  o.type = 'square'; o.frequency.value = riding?.type==='bus' ? 220 : 420; g.gain.value = 0.08;
+  o.connect(g).connect(audio.destination); o.start(); o.stop(audio.currentTime + 0.4);
+}
+function ride(){
+  sound();
+  if(riding){
+    player.remove(riding.g); riding.g.position.copy(player.position); riding.g.rotation.y = angle; scene.add(riding.g);
+    player.position.x += Math.cos(angle)*5; player.position.z -= Math.sin(angle)*5;
+    riding = null; speed = 0;
+  } else {
+    const v = parked.find(v => v.g.position.distanceTo(player.position) < 9);
+    if(!v) return;
+    riding = v; player.position.copy(v.g.position); angle = v.g.rotation.y;
+    v.g.position.set(0,0,0); v.g.rotation.y = 0; player.add(v.g);
+  }
+  body.forEach(o => o.visible = !riding);
+}
+$('ride').onclick = e => { ride(); e.target.blur(); };
+$('horn').onclick = e => { honk(); e.target.blur(); };
+addEventListener('keydown', e => {
+  if(e.target.tagName==='INPUT' || e.repeat) return;
+  sound();
+  if(e.key.toLowerCase()==='e') ride();
+  if(e.key.toLowerCase()==='h') honk();
+});
+addEventListener('pointerdown', sound);
 
 const clock = new THREE.Clock();
 let angle = 0;
 function loop(){
   requestAnimationFrame(loop);
   const dt = Math.min(clock.getDelta(), 0.1);
-  angle += (!!keys.a - !!keys.d)*2*dt;
-  const step = (!!keys.w - !!keys.s)*25*dt, fx = -Math.sin(angle), fz = -Math.cos(angle);
+  const spec = riding && specs[riding.type], throttle = !!keys.w - !!keys.s;
+  if(spec){
+    speed += (throttle*spec.max - speed)*Math.min(1, (throttle ? 0.8 : 1.5)*dt);
+    angle += (!!keys.a - !!keys.d)*spec.turn*dt*Math.max(-1, Math.min(1, speed/10));
+  } else angle += (!!keys.a - !!keys.d)*2*dt;
+  if(audio){
+    volume.gain.value = spec ? 0.06 : 0;
+    if(spec) engine.frequency.value = spec.tone + Math.abs(speed)*3;
+  }
+  const step = (spec ? speed : throttle*(keys.shift ? 16 : 7))*dt, fx = -Math.sin(angle), fz = -Math.cos(angle);
   player.position.x += fx*step; player.position.z += fz*step;
   player.rotation.y = angle;
   legs.forEach((l,i) => l.rotation.x = step ? Math.sin(clock.elapsedTime*10 + i*Math.PI)*0.6 : 0);
   sun.position.set(player.position.x+100, 180, player.position.z+60); sun.target.position.copy(player.position);
-  camera.position.set(player.position.x - fx*18, 11, player.position.z - fz*18);
+  const back = spec ? spec.cam : 18;
+  camera.position.set(player.position.x - fx*back, back*0.6, player.position.z - fz*back);
   camera.lookAt(player.position.x, 4, player.position.z);
   if(ready){
     const near = marks.find(m => m.pos.distanceTo(player.position) < 50);
     document.getElementById('info').textContent = near ? near.name : 'Explore Hussainabad. Move with WASD or arrows.';
   }
+  animate(dt);
   renderer.render(scene, camera);
 }
 loop();
