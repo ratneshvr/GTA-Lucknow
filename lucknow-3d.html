@@ -17,7 +17,12 @@ canvas{display:block}
 #net input,#net button{box-sizing:border-box;width:100%;margin-top:5px;padding:6px}
 #log{max-height:90px;overflow:auto}
 [hidden]{display:none!important}
-#act{position:fixed;left:10px;bottom:30px}
+#act{position:fixed;right:10px;bottom:30px;max-width:calc(100vw - 180px);text-align:right}
+#stick{display:none;position:fixed;left:20px;bottom:40px;width:120px;height:120px;border-radius:50%;background:rgba(255,255,255,.35);border:2px solid #fff;touch-action:none;user-select:none}
+#knob{position:absolute;left:35px;top:35px;width:50px;height:50px;border-radius:50%;background:#fff;pointer-events:none}
+@media (pointer:coarse){#stick{display:block}}
+#act button{margin-top:4px}
+[hidden]{display:none!important}
 #act button{height:48px;margin-right:6px}
 </style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
@@ -29,8 +34,8 @@ canvas{display:block}
 <div id="room" hidden>Room: <b id="rid" style="word-break:break-all"></b><button id="copy">Copy code</button><button id="mic">Mute mic</button><input id="msg" placeholder="Chat, then Enter"></div>
 <div id="log"></div>
 </div>
-<div id="act"><button id="ride">Get in/out (E)</button><button id="horn">Horn (H)</button></div>
-<div id="pad"><span></span><button data-k="w">▲</button><span></span><button data-k="a">◀</button><button data-k="s">▼</button><button data-k="d">▶</button></div>
+<div id="act"><button id="ride">Get in/out (E)</button><button id="horn" hidden>Horn (H)</button><button id="night">Night</button><span id="moves"><button data-a="run">Run</button><button data-a="c">Crouch</button><button data-a=" ">Jump</button><button data-a="z">Prone</button><button data-a="f">Fist</button></span></div>
+<div id="stick"><div id="knob"></div></div>
 <div id="credit">Map data © OpenStreetMap contributors</div>
 <script>
 const scene = new THREE.Scene();
@@ -80,16 +85,45 @@ const groups = scene.children.filter(o => o.isGroup);
 dome(3,0,33,0,groups[0]); [-9,9].forEach(x => dome(3,x,27,0,groups[0]));
 [-30,30].forEach(x => dome(4,x,30,0,groups[1])); dome(7,0,18,0,groups[1]);
 
-// windows painted on a canvas, repeated every 4 m across and 3.2 m up
-const cv = document.createElement('canvas'); cv.width = cv.height = 64;
-const c = cv.getContext('2d');
-c.fillStyle = '#fff'; c.fillRect(0,0,64,64);
-c.fillStyle = '#8a6a4a'; c.fillRect(17,13,30,40);
-c.fillStyle = '#34495e'; c.fillRect(20,16,24,34);
-c.fillStyle = '#ddd'; c.fillRect(31,16,2,34); c.fillRect(0,61,64,3);
-const windows = new THREE.CanvasTexture(cv);
-windows.wrapS = windows.wrapT = THREE.RepeatWrapping;
-windows.repeat.set(1/4, 1/3.2);
+// painted textures: one tile is 4 m wide and 3.2 m (one floor) high
+function paint(base, draw){
+  const cv = document.createElement('canvas'); cv.width = cv.height = 256;
+  const c = cv.getContext('2d');
+  const fill = (color,x,y,w,h) => { c.fillStyle = color; c.fillRect(x,y,w,h); };
+  fill(base,0,0,256,256);
+  for(let i=0;i<5000;i++) fill(i%2 ? 'rgba(255,255,255,0.1)' : 'rgba(80,50,30,0.12)', Math.random()*256, Math.random()*256, 3, 3);
+  draw(c, fill);
+  const t = new THREE.CanvasTexture(cv); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8;
+  t.repeat.set(1/4, 1/3.2);
+  return t;
+}
+function arch(c, x, y, w, h, color){
+  c.fillStyle = color; c.beginPath(); c.moveTo(x, y+h); c.lineTo(x, y+w/2);
+  c.quadraticCurveTo(x, y+w/8, x+w/2, y); c.quadraticCurveTo(x+w, y+w/8, x+w, y+w/2);
+  c.lineTo(x+w, y+h); c.fill();
+}
+const skins = [
+  paint('#e6c99a', (c,fill) => { arch(c,62,30,132,196,'#f6ead2'); arch(c,76,48,104,178,'#4a3426'); fill('#e6c99a',124,100,8,126); fill('#b98d5f',0,232,256,24); }),
+  paint('#a8513a', (c,fill) => { for(let y=0;y<256;y+=20){ fill('#d8b9a0',0,y,256,3); for(let x=(y%40)/2*3;x<256;x+=60) fill('#d8b9a0',x,y,3,20); }
+    fill('#efe2c8',64,48,128,160); fill('#2f4858',76,60,104,136); fill('#efe2c8',125,60,6,136); }),
+  paint('#cfd8c4', (c,fill) => { fill('#5d4a36',48,40,160,180); [56,132].forEach(x => { fill('#2e7d6b',x,48,68,164); for(let y=60;y<205;y+=14) fill('#1f5a4d',x+6,y,56,4); }); fill('#8d8577',32,220,192,14); }),
+  paint('#e3a58c', (c,fill) => { [30,142].forEach(x => { arch(c,x,44,84,160,'#fff4e0'); arch(c,x+10,58,64,146,'#3d4f63'); }); fill('#fff4e0',0,218,256,10); for(let x=8;x<256;x+=20) fill('#fff4e0',x,228,8,28); })
+];
+const roof = paint('#a79c8e', (c,fill) => { for(let i=0;i<256;i+=64){ fill('#8b8175',i,0,2,256); fill('#8b8175',0,i,256,2); } });
+
+// stonework on the landmarks, sized to each block
+const stone = paint('#d9a066', c => { arch(c,70,40,116,200,'#f0d3a4'); arch(c,88,66,80,174,'#8a5a34'); });
+stone.repeat.set(1,1);
+marks.forEach(m => scene.children.find(o => o.position === m.pos).children.forEach(o => {
+  const d = o.geometry.parameters;
+  if(!d.width || d.height < 7 || m.name === 'Clock Tower') return;
+  const uv = o.geometry.attributes.uv;
+  for(let i=0;i<uv.count;i++){ // box faces come in the order sides, top and bottom, front and back
+    const across = i < 8 ? d.depth : d.width, up = i >= 8 && i < 16 ? d.depth : d.height;
+    uv.setXY(i, uv.getX(i)*Math.max(1, Math.round(across/7)), uv.getY(i)*Math.max(1, Math.round(up/9)));
+  }
+  o.material = new THREE.MeshLambertMaterial({map:stone});
+}));
 
 const trunk = new THREE.CylinderGeometry(0.3,0.4,3,6), leaves = new THREE.IcosahedronGeometry(2.2,1);
 function tree(x,z){
@@ -216,9 +250,9 @@ function build(data){
       const height = (+el.tags['building:levels'] || 2)*3.2;
       const geo = new THREE.ExtrudeGeometry(shape, {depth:height, bevelEnabled:false});
       geo.rotateX(-Math.PI/2);
-      const color = [0xe8d3a9,0xd8b98a,0xc9c2b5,0xd99b83][count++ % 4];
-      const wall = mat(color); wall.map = windows;
-      const b = new THREE.Mesh(geo, [mat(color), wall]);
+      const top = new THREE.MeshLambertMaterial({map:roof});
+      const wall = new THREE.MeshLambertMaterial({map:skins[count++ % 4]});
+      const b = new THREE.Mesh(geo, [top, wall]);
       b.castShadow = b.receiveShadow = true; b.userData.solid = true; scene.add(b);
     }
   });
@@ -226,6 +260,9 @@ function build(data){
   surface(verts.concat(caps), grain('#45484d'));
   surface(lines, mat(0xf4f1e0));
   addShops(streets, houses);
+  addLakes(streets, houses);
+  addTraffic(streets);
+  addGlow(verts);
   const pole = new THREE.CylinderGeometry(0.15,0.2,7,6), bulb = new THREE.SphereGeometry(0.5,8,8);
   for(let i=36, n=0; i<verts.length && n<150; i+=18*6, n++){
     add(pole,0x37474f,verts[i],3.5,verts[i+2],scene); add(bulb,0xffe082,verts[i],7.2,verts[i+2],scene);
@@ -279,7 +316,7 @@ let peer, stream, myName = 'Dost', isHost = false, busy = false;
 const log = t => { const d = document.createElement('div'); d.textContent = t; $('log').append(d); $('log').scrollTop = 1e9; };
 function friend(id,d){
   if(!others[id]){
-    const g = new THREE.Group(); g.man = new THREE.Group(); g.man.add(...blocks.clone().children); g.add(g.man); human(g.man);
+    const g = new THREE.Group(); g.man = new THREE.Group(); g.add(g.man); human(g.man);
     const cv = document.createElement('canvas'); cv.width = 256; cv.height = 64;
     const c = cv.getContext('2d'); c.font = 'bold 32px sans-serif'; c.textAlign = 'center';
     c.fillStyle = '#fff'; c.fillRect(0,0,256,64); c.fillStyle = '#b3261e'; c.fillText(d.name,128,43);
@@ -288,7 +325,7 @@ function friend(id,d){
   }
   const o = others[id];
   if(o.kind !== d.v){ o.remove(o.car); o.car = d.v ? make(d.v) : null; if(o.car) o.add(o.car); o.kind = d.v; o.man.visible = !d.v; }
-  others[id].position.set(d.x,0,d.z); others[id].rotation.y = d.a;
+  others[id].position.set(d.x,0,d.z); Object.assign(o.man.userData, {pose:d.p, jump:d.j, punch:d.f}); others[id].rotation.y = d.a;
 }
 function hear(call){
   call.on('stream', s => {
@@ -334,7 +371,7 @@ $('msg').onkeydown = e => {
   log(myName + ': ' + text); Object.values(conns).forEach(c => c.open && c.send({t:'chat',name:myName,text}));
   e.target.value = ''; e.target.blur();
 };
-setInterval(() => Object.values(conns).forEach(c => c.open && c.send({t:'pos', name:myName, x:player.position.x, z:player.position.z, a:player.rotation.y, v:riding && riding.type})), 100);
+setInterval(() => Object.values(conns).forEach(c => c.open && c.send({t:'pos', name:myName, x:player.position.x, z:player.position.z, a:player.rotation.y, v:riding && riding.type, p:hero.userData.pose, j:hero.userData.jump, f:hero.userData.punch})), 100);
 
 // vehicles face -z, the same way as the player at angle 0
 const wheelGeo = new THREE.CylinderGeometry(1,1,1,16).rotateZ(Math.PI/2);
@@ -374,28 +411,40 @@ const parked = ['car','bike','bus'].map((type,i) => {
 });
 const hero = new THREE.Group();
 [...player.children].forEach(o => hero.add(o)); player.add(hero);
-const blocks = hero.clone(); // shown to friends until their model loads
 const humans = new Set();
+// jointed boy: kurta, pyjama, black hair
 function human(holder){
-  new THREE.GLTFLoader().load('https://cdn.jsdelivr.net/gh/mrdoob/three.js@r128/examples/models/gltf/Soldier.glb', gltf => {
-    holder.remove(...holder.children);
-    const model = gltf.scene; model.scale.setScalar(2);
-    model.traverse(o => { if(o.isMesh){ o.castShadow = true; o.frustumCulled = false; } });
-    holder.add(model);
-    const mixer = new THREE.AnimationMixer(model), acts = {};
-    gltf.animations.forEach(c => acts[c.name] = mixer.clipAction(c));
-    acts.Idle.play();
-    Object.assign(holder.userData, {mixer, acts, now:'Idle', last:holder.getWorldPosition(new THREE.Vector3()), pace:0});
-    humans.add(holder);
-  }, undefined, e => console.warn('Character did not load', e));
+  holder.remove(...holder.children);
+  const rig = new THREE.Group(); holder.add(rig);
+  const joint = (parent,x,y) => { const j = new THREE.Group(); j.position.set(x,y,0); parent.add(j); return j; };
+  const skin = 0xb9784f, kurta = 0xf28c28, white = 0xf2efe6;
+  const torso = joint(rig,0,1.6);
+  add(new THREE.CylinderGeometry(0.42,0.6,1.6,12),kurta,0,0.6,0,torso);
+  box(0.1,0.8,0.05,0xfff3c4,0,0.95,-0.52,torso);
+  add(new THREE.SphereGeometry(0.46,20,16),skin,0,1.85,0,torso);
+  add(new THREE.SphereGeometry(0.5,20,12,0,Math.PI*2,0,Math.PI*0.42),0x14100e,0,1.9,0.03,torso).rotation.x = 0.35;
+  [-0.16,0.16].forEach(x => add(new THREE.SphereGeometry(0.06,8,8),0x1a1a1a,x,1.9,-0.44,torso));
+  const arms = [-0.62,0.62].map(x => { const j = joint(torso,x,1.25); box(0.24,0.8,0.28,kurta,0,-0.35,0,j); box(0.2,0.55,0.22,skin,0,-1,0,j); return j; });
+  const legs = [-0.25,0.25].map(x => { const hip = joint(rig,x,1.6); box(0.34,0.85,0.38,white,0,-0.4,0,hip);
+    hip.knee = joint(hip,0,-0.8); box(0.3,0.8,0.32,white,0,-0.35,0,hip.knee); box(0.34,0.2,0.6,0x4e342e,0,-0.72,-0.12,hip.knee); return hip; });
+  Object.assign(holder.userData, {rig,torso,arms,legs, pose:'stand', jump:0, punch:0, t:0, last:holder.getWorldPosition(new THREE.Vector3()), pace:0});
+  humans.add(holder);
 }
 function animate(dt){
   humans.forEach(h => {
     const u = h.userData, p = h.getWorldPosition(new THREE.Vector3());
     u.pace += (p.distanceTo(u.last)/Math.max(dt,0.001) - u.pace)*Math.min(1, 8*dt); u.last.copy(p);
-    const next = u.pace < 0.5 ? 'Idle' : u.pace < 10 ? 'Walk' : 'Run';
-    if(next !== u.now){ u.acts[u.now].fadeOut(0.2); u.acts[next].reset().fadeIn(0.2).play(); u.now = next; }
-    u.mixer.update(dt);
+    u.t += dt*u.pace*1.1;
+    const low = u.pose==='crouch', flat = u.pose==='prone', run = u.pace > 10;
+    const swing = u.pace > 0.5 ? Math.sin(u.t)*(run ? 1 : 0.55) : 0;
+    u.rig.rotation.x = flat ? -Math.PI/2 : 0;
+    u.rig.position.set(0, (flat ? 0.4 : low ? -0.65 : 0) + u.jump, flat ? 1.7 : 0);
+    u.torso.rotation.x = low ? -0.4 : run ? -0.2 : 0;
+    u.legs.forEach((l,i) => { const s = i ? -swing : swing;
+      l.rotation.x = (low ? 1 : 0) + s*(flat ? 0.3 : 1);
+      l.knee.rotation.x = low ? -1.9 : u.jump ? -0.9 : -Math.max(0,-s); });
+    u.arms.forEach((a,i) => a.rotation.x = flat ? 2.9 + (i ? swing : -swing)*0.3 : (i ? swing : -swing));
+    if(u.punch) u.arms[1].rotation.x = 1.6;
   });
 }
 human(hero);
@@ -466,6 +515,8 @@ function addSolids(){
       const half = o.rotation.y/2;
       world.createCollider(R.ColliderDesc.cuboid(3,2.2,2).setTranslation(o.position.x, 2.2, o.position.z)
         .setRotation({x:0, y:Math.sin(half), z:0, w:Math.cos(half)}));
+    } else if(o.userData.lake){
+      world.createCollider(R.ColliderDesc.cylinder(3, o.userData.lake).setTranslation(o.position.x, 3, o.position.z));
     } else return;
     solids.add(o);
   });
@@ -483,6 +534,110 @@ function move(dx, dz){
   if(Math.hypot(got.x, got.z) < Math.hypot(dx, dz)*0.5) speed *= 0.5; // crash slows you down
 }
 
+let vy = 0, sprint = false, punchLeft = 0;
+const gait = () => ({prone:2.5, crouch:4}[hero.userData.pose] || (keys.shift || sprint ? 16 : 7));
+function act(k){
+  const u = hero.userData; if(riding) return;
+  if(k==='run'){ sprint = !sprint; u.pose = 'stand'; }
+  if(k==='c') u.pose = u.pose==='crouch' ? 'stand' : 'crouch';
+  if(k==='z') u.pose = u.pose==='prone' ? 'stand' : 'prone';
+  if(k===' ' && !u.jump){ u.pose = 'stand'; vy = 9; }
+  if(k==='f'){ punchLeft = 0.25; sound(); blip(90, 0.12, 0.2); }
+}
+function blip(freq, time, level){
+  const o = audio.createOscillator(), g = audio.createGain();
+  o.type = 'square'; o.frequency.value = freq; g.gain.value = level;
+  o.connect(g).connect(audio.destination); o.start(); o.stop(audio.currentTime + time);
+}
+document.querySelectorAll('[data-a]').forEach(b => b.onclick = () => { act(b.dataset.a); b.blur(); });
+addEventListener('keydown', e => {
+  if(e.target.tagName==='INPUT') return;
+  if(e.key===' ') e.preventDefault();
+  if(!e.repeat) act(e.key.toLowerCase());
+});
+
+function addLakes(streets, houses){
+  const pieces = streets.flatMap(r => r.pts.slice(1).map((b,i) => [r.pts[i], b]));
+  const taken = scene.children.filter(o => o.userData.shop || o.geometry === trunk || marks.some(m => m.pos === o.position));
+  let n = 0;
+  for(let i=0; i<3000 && n<3; i++){
+    const r = i < 1500 ? 18 : 11, x = player.position.x + (rand()-0.5)*600, z = player.position.z + (rand()-0.5)*600;
+    if(pieces.some(([a,b]) => gap(x,z,a,b) < r+7) || taken.some(o => Math.hypot(o.position.x-x, o.position.z-z) < r+(o.geometry===trunk ? 3 : 35))
+      || houses.some(h => inside(x,z,h) || h.some(v => Math.hypot(v[0]-x, v[1]-z) < r+3))) continue;
+    const lake = new THREE.Mesh(new THREE.CircleGeometry(r,48), new THREE.MeshPhongMaterial({color:0x2a7fb8, shininess:120}));
+    lake.rotation.x = -Math.PI/2; lake.position.set(x,0.1,z); lake.userData.lake = r; scene.add(lake);
+    add(new THREE.TorusGeometry(r,0.6,6,48),0xcbb894,x,0.2,z,scene).rotation.x = Math.PI/2;
+    taken.push(lake); n++;
+  }
+}
+const glow = new THREE.PointsMaterial({color:0xffc55c, size:5, transparent:true, opacity:0.25, blending:THREE.AdditiveBlending, depthWrite:false});
+function addGlow(verts){
+  const at = [];
+  for(let i=36, n=0; i<verts.length && n<150; i+=18*6, n++) at.push(verts[i], 7.2, verts[i+2]);
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(at,3));
+  scene.add(new THREE.Points(g, glow));
+}
+let night = false;
+$('night').onclick = e => {
+  night = !night; e.target.textContent = night ? 'Day' : 'Night'; e.target.blur();
+  scene.background.set(night ? 0x0b1630 : 0x9fd3f0); scene.fog.color.copy(scene.background);
+  sun.intensity = night ? 0.15 : 0.7; scene.children.find(o => o.isHemisphereLight).intensity = night ? 0.35 : 0.9;
+  glow.opacity = night ? 0.9 : 0.25; glow.size = night ? 9 : 5;
+};
+// traffic keeps left; position comes from the time, so friends see it in about the same place
+const traffic = [];
+function addTraffic(streets){
+  const roads = streets.map(r => ({pts:r.pts, len:r.pts.slice(1).reduce((t,b,i) => t + Math.hypot(b[0]-r.pts[i][0], b[1]-r.pts[i][1]), 0), w:r.w}))
+    .filter(r => r.len > 80).sort((a,b) => b.w-a.w || b.len-a.len).slice(0,10);
+  roads.forEach((r,i) => { const g = make(['car','bike','car','bus'][i%4]); scene.add(g); traffic.push({g,r,i}); });
+}
+let hum, humGain, honkWait = 3;
+function update(dt){
+  let closest = 999;
+  traffic.forEach(({g,r,i}) => {
+    let d = (Date.now()/1000*12 + i*47) % (r.len*2);
+    const back = d > r.len; if(back) d = r.len*2 - d;
+    for(let k=1;k<r.pts.length;k++){
+      const a = r.pts[k-1], b = r.pts[k], l = Math.hypot(b[0]-a[0], b[1]-a[1]);
+      if(d > l){ d -= l; continue; }
+      const dx = (b[0]-a[0])/(l||1)*(back ? -1 : 1), dz = (b[1]-a[1])/(l||1)*(back ? -1 : 1);
+      g.position.set(a[0]+(b[0]-a[0])*d/(l||1) + dz*r.w/4, 0, a[1]+(b[1]-a[1])*d/(l||1) - dx*r.w/4);
+      g.rotation.y = Math.atan2(-dx,-dz); break;
+    }
+    closest = Math.min(closest, g.position.distanceTo(player.position));
+  });
+  if(audio){
+    if(!hum){ hum = audio.createOscillator(); humGain = audio.createGain(); hum.type = 'triangle'; hum.frequency.value = 65; hum.connect(humGain).connect(audio.destination); hum.start(); }
+    humGain.gain.value = Math.max(0, 1 - closest/60)*0.15;
+    honkWait -= dt;
+    if(closest < 25 && honkWait < 0){ blip(380, 0.25, 0.04); honkWait = 4 + Math.random()*6; }
+  }
+  const u = hero.userData;
+  punchLeft = Math.max(0, punchLeft - dt); u.punch = punchLeft ? 1 : 0;
+  if(vy || u.jump){ vy -= 25*dt; u.jump = Math.max(0, u.jump + vy*dt); if(!u.jump) vy = 0; }
+  if(riding){ u.pose = 'stand'; u.jump = vy = 0; }
+  const near = parked.some(v => v !== riding && v.g.position.distanceTo(player.position) < 9);
+  $('ride').hidden = !riding && !near; $('ride').textContent = riding ? 'Get out (E)' : 'Get in (E)';
+  $('horn').hidden = !riding; $('moves').hidden = !!riding;
+}
+
+// joystick: drag to walk or steer
+const stick = $('stick'), knob = $('knob');
+let finger = null;
+function push(x, y){
+  knob.style.transform = `translate(${x*40}px,${y*40}px)`;
+  keys.w = y < -0.3; keys.s = y > 0.3; keys.a = x < -0.3; keys.d = x > 0.3;
+}
+function drag(e){
+  if(e.pointerId !== finger) return;
+  const r = stick.getBoundingClientRect();
+  let x = (e.clientX - r.left - r.width/2)/40, y = (e.clientY - r.top - r.height/2)/40;
+  const l = Math.max(1, Math.hypot(x,y)); push(x/l, y/l);
+}
+stick.onpointerdown = e => { finger = e.pointerId; stick.setPointerCapture(finger); drag(e); };
+stick.onpointermove = drag;
+stick.onpointerup = stick.onpointercancel = e => { if(e.pointerId === finger){ finger = null; push(0,0); } };
+
 const clock = new THREE.Clock();
 let angle = 0;
 function loop(){
@@ -497,7 +652,7 @@ function loop(){
     volume.gain.value = spec ? 0.06 : 0;
     if(spec) engine.frequency.value = spec.tone + Math.abs(speed)*3;
   }
-  const step = (spec ? speed : throttle*(keys.shift ? 16 : 7))*dt, fx = -Math.sin(angle), fz = -Math.cos(angle);
+  const step = (spec ? speed : throttle*gait())*dt, fx = -Math.sin(angle), fz = -Math.cos(angle);
   move(fx*step, fz*step);
   player.rotation.y = angle;
   legs.forEach((l,i) => l.rotation.x = step ? Math.sin(clock.elapsedTime*10 + i*Math.PI)*0.6 : 0);
@@ -509,6 +664,7 @@ function loop(){
     const near = marks.find(m => m.pos.distanceTo(player.position) < 50);
     document.getElementById('info').textContent = near ? near.name : 'Explore Hussainabad. Move with WASD or arrows.';
   }
+  update(dt);
   animate(dt);
   renderer.render(scene, camera);
 }
