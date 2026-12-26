@@ -12,10 +12,20 @@ canvas{display:block}
 #pad{position:fixed;right:10px;bottom:30px;display:grid;grid-template-columns:repeat(3,56px);gap:4px}
 #pad button{height:56px;touch-action:none;user-select:none}
 #credit{position:fixed;left:8px;bottom:4px;font-size:11px}
+#net{position:fixed;top:60px;right:10px;width:190px;background:#fff;padding:8px;border-radius:8px;font-size:14px}
+#net input,#net button{box-sizing:border-box;width:100%;margin-top:5px;padding:6px}
+#log{max-height:90px;overflow:auto}
+[hidden]{display:none!important}
 </style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
 </head>
 <body>
 <div id="info">Loading Hussainabad…</div>
+<div id="net">
+<div id="join"><input id="name" placeholder="Your name" maxlength="14"><button id="host">Create a room</button><input id="code" placeholder="Room code"><button id="enter">Join room</button></div>
+<div id="room" hidden>Room: <b id="rid" style="word-break:break-all"></b><button id="copy">Copy code</button><button id="mic">Mute mic</button><input id="msg" placeholder="Chat, then Enter"></div>
+<div id="log"></div>
+</div>
 <div id="pad"><span></span><button data-k="w">▲</button><span></span><button data-k="a">◀</button><button data-k="s">▼</button><button data-k="d">▶</button></div>
 <div id="credit">Map data © OpenStreetMap contributors</div>
 <script>
@@ -141,7 +151,7 @@ async function load(){
 load();
 
 const keys = {}, arrows = {arrowup:'w',arrowdown:'s',arrowleft:'a',arrowright:'d'};
-const set = (e,v) => { const k = e.key.toLowerCase(); keys[arrows[k]||k] = v; };
+const set = (e,v) => { if(e.target.tagName==='INPUT') return; const k = e.key.toLowerCase(); keys[arrows[k]||k] = v; };
 addEventListener('keydown', e => set(e,true));
 addEventListener('keyup', e => set(e,false));
 addEventListener('blur', () => Object.keys(keys).forEach(k => keys[k] = false));
@@ -149,6 +159,67 @@ document.querySelectorAll('#pad button').forEach(b => {
   b.onpointerdown = () => keys[b.dataset.k] = true;
   b.onpointerup = b.onpointerleave = b.onpointercancel = () => keys[b.dataset.k] = false;
 });
+
+const $ = id => document.getElementById(id);
+const conns = {}, others = {};
+let peer, stream, myName = 'Dost', isHost = false, busy = false;
+const log = t => { const d = document.createElement('div'); d.textContent = t; $('log').append(d); $('log').scrollTop = 1e9; };
+function friend(id,d){
+  if(!others[id]){
+    const g = player.clone();
+    const cv = document.createElement('canvas'); cv.width = 256; cv.height = 64;
+    const c = cv.getContext('2d'); c.font = 'bold 32px sans-serif'; c.textAlign = 'center';
+    c.fillStyle = '#fff'; c.fillRect(0,0,256,64); c.fillStyle = '#b3261e'; c.fillText(d.name,128,43);
+    const tag = new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(cv)}));
+    tag.scale.set(6,1.5,1); tag.position.y = 5; g.add(tag); scene.add(g); others[id] = g;
+  }
+  others[id].position.set(d.x,0,d.z); others[id].rotation.y = d.a;
+}
+function hear(call){
+  call.on('stream', s => {
+    const a = new Audio(); a.srcObject = s;
+    a.play().catch(() => addEventListener('click', () => a.play(), {once:true}));
+  });
+}
+function wire(c){
+  conns[c.peer] = c;
+  c.on('open', () => { if(isHost) c.send({t:'peers', list:Object.keys(conns).filter(id => id !== c.peer)}); });
+  c.on('data', d => {
+    if(d.t==='pos') friend(c.peer,d);
+    if(d.t==='chat') log(d.name + ': ' + d.text);
+    if(d.t==='peers') d.list.forEach(dial);
+  });
+  c.on('close', () => { scene.remove(others[c.peer]); delete others[c.peer]; delete conns[c.peer]; log('A friend left'); });
+}
+function dial(id){ if(!conns[id]){ wire(peer.connect(id)); hear(peer.call(id,stream)); } }
+async function start(hosting){
+  const code = $('code').value.trim();
+  if(busy) return;
+  if(!hosting && !code) return log('Enter the room code.');
+  busy = true; isHost = hosting; myName = $('name').value.trim() || 'Dost'; log('Connecting…');
+  try{ stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true}}); }
+  catch(e){ stream = new AudioContext().createMediaStreamDestination().stream; log('Mic is off. Allow it and reload to talk.'); }
+  peer = new Peer();
+  peer.on('open', id => {
+    $('rid').textContent = hosting ? id : code;
+    $('join').hidden = true; $('room').hidden = false;
+    if(!hosting) dial(code);
+  });
+  peer.on('connection', wire);
+  peer.on('call', c => { c.answer(stream); hear(c); });
+  peer.on('error', e => { log('Connection problem: ' + e.type); if($('room').hidden){ busy = false; peer.destroy(); } });
+}
+$('host').onclick = () => start(true);
+$('enter').onclick = () => start(false);
+$('copy').onclick = () => navigator.clipboard.writeText($('rid').textContent);
+$('mic').onclick = () => { const t = stream.getAudioTracks()[0]; t.enabled = !t.enabled; $('mic').textContent = t.enabled ? 'Mute mic' : 'Unmute mic'; };
+$('msg').onkeydown = e => {
+  const text = e.target.value.trim();
+  if(e.key !== 'Enter' || !text) return;
+  log(myName + ': ' + text); Object.values(conns).forEach(c => c.open && c.send({t:'chat',name:myName,text}));
+  e.target.value = ''; e.target.blur();
+};
+setInterval(() => Object.values(conns).forEach(c => c.open && c.send({t:'pos', name:myName, x:player.position.x, z:player.position.z, a:player.rotation.y})), 100);
 
 const clock = new THREE.Clock();
 let angle = 0;
